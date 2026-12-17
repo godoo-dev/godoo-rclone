@@ -134,6 +134,29 @@ The suite's tests not run here, and why:
 - Streamed uploads of unknown size, and multipart uploads: not supported.
 - Arbitrary nested paths: the tree is fixed at model, record and chatter levels.
 
+## Releases
+
+A release is a git tag on this repository; Go fetches the module through the
+Go module proxy, and there are no binary assets. The owner runs the **Release**
+workflow from `main` with the version (`vMAJOR.MINOR.PATCH`, optionally
+`-rc.N` for a pre-release) and the full commit SHA to release. It:
+
+1. Checks the request: dispatched from `main`, the SHA is the dispatched
+   commit, and the tag doesn't exist yet.
+2. Runs CI on that commit, including the latest-rclone job, so the result
+   depends on rclone's current release.
+3. Waits for approval in the `go-release` environment, then creates the tag and
+   a GitHub Release (marked pre-release for `-rc.N`). A repository ruleset
+   blocks moving or deleting `v*` tags.
+4. Runs `go get` of the new tag in a fresh module through `proxy.golang.org`
+   and the checksum database, checks that the proxy serves the tagged commit,
+   and runs a program that finds the registered `odoo` backend.
+
+Tags and proxy entries are permanent. If the check fails, fix the cause or
+re-run it with `verify_only` (same version and the tagged SHA); never move or
+reuse a tag. To withdraw a bad version, publish a new one with a `retract`
+directive in `go.mod`.
+
 ## License
 
 LGPL-3.0. See [LICENSE](LICENSE).

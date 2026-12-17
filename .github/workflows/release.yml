@@ -1,0 +1,147 @@
+name: Release
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Module version to tag, such as v0.1.0-rc.1 or v0.1.0
+        required: true
+        type: string
+      candidate_sha:
+        description: Full main commit SHA to release (or, with verify_only, the commit the tag points to)
+        required: true
+        type: string
+      verify_only:
+        description: Only re-run the go get check for an existing tag
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: release
+  cancel-in-progress: false
+jobs:
+  eligibility:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      prerelease: ${{ steps.check.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: check
+        name: Check the release request
+        env:
+          VERSION: ${{ inputs.version }}
+          CANDIDATE: ${{ inputs.candidate_sha }}
+          VERIFY_ONLY: ${{ inputs.verify_only }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+          [ "$GITHUB_REF" = refs/heads/main ] || fail "Dispatch the release from main"
+          # The module path has no /vN suffix, so only v0 and v1 are valid.
+          [[ "$VERSION" =~ ^v[01]\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$ ]] \
+            || fail "Version must be vMAJOR.MINOR.PATCH with an optional -rc.N suffix, major 0 or 1"
+          [[ "$CANDIDATE" =~ ^[0-9a-f]{40}$ ]] || fail "candidate_sha must be a full commit SHA"
+          # ls-remote patterns match ref suffixes, so compare the names exactly.
+          refs=$(git ls-remote --tags origin)
+          tag=$(awk -v r="refs/tags/$VERSION" '$2 == r {print $1}' <<< "$refs")
+          peeled=$(awk -v r="refs/tags/$VERSION^{}" '$2 == r {print $1}' <<< "$refs")
+          if [ "$VERIFY_ONLY" = true ]; then
+            [ -n "$tag" ] || fail "Tag $VERSION does not exist"
+            [ "${peeled:-$tag}" = "$CANDIDATE" ] || fail "Tag $VERSION points to ${peeled:-$tag}, not $CANDIDATE"
+          else
+            [ "$CANDIDATE" = "$GITHUB_SHA" ] || fail "The dispatch resolved to $GITHUB_SHA, not $CANDIDATE"
+            [ -z "$tag" ] || fail "Tag $VERSION already exists; tags are immutable, release a new version"
+          fi
+          if [[ "$VERSION" == *-rc.* ]]; then echo prerelease=true; else echo prerelease=false; fi >> "$GITHUB_OUTPUT"
+  validation:
+    if: ${{ !inputs.verify_only }}
+    needs: eligibility
+    uses: ./.github/workflows/ci.yml
+  publish:
+    if: ${{ !inputs.verify_only }}
+    needs: [eligibility, validation]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: go-release
+    permissions:
+      contents: write
+    steps:
+      - name: Tag the candidate and create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          CANDIDATE: ${{ inputs.candidate_sha }}
+          PRERELEASE: ${{ needs.eligibility.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          # Creating the ref fails if the tag already exists, so a concurrent release cannot move it.
+          gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$VERSION" -f sha="$CANDIDATE" > /dev/null
+          flags=(--latest)
+          [ "$PRERELEASE" = true ] && flags=(--prerelease --latest=false)
+          gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag --target "$CANDIDATE" \
+            --title "$VERSION" --generate-notes "${flags[@]}"
+          # The tag ruleset blocks updates and deletion; confirm the tag still names the candidate.
+          ref=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$VERSION" --jq '.object.type + " " + .object.sha')
+          [ "$ref" = "commit $CANDIDATE" ] || { echo "::error::Tag $VERSION now resolves to $ref"; exit 1; }
+  verify:
+    if: ${{ always() && needs.eligibility.result == 'success' && (needs.publish.result == 'success' || (inputs.verify_only && needs.publish.result == 'skipped')) }}
+    needs: [eligibility, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: false
+      - name: go get the tag through the Go module proxy and checksum database
+        env:
+          VERSION: ${{ inputs.version }}
+          CANDIDATE: ${{ inputs.candidate_sha }}
+          MODULE: github.com/${{ github.repository }}
+          GOPROXY: https://proxy.golang.org
+          GOSUMDB: sum.golang.org
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          cd "$work"
+          go mod init example.com/release-check
+          cat > main.go <<'EOF'
+          package main
+
+          import (
+          	"fmt"
+          	"os"
+
+          	_ "github.com/godoo-dev/godoo-rclone/backend/odoo"
+          	"github.com/rclone/rclone/fs"
+          )
+
+          func main() {
+          	info, err := fs.Find("odoo")
+          	if err != nil {
+          		fmt.Fprintln(os.Stderr, err)
+          		os.Exit(1)
+          	}
+          	fmt.Println("rclone backend registered:", info.Name)
+          }
+          EOF
+          # The proxy fetches a new tag on first request; allow for brief lag.
+          for attempt in $(seq 1 20); do
+            if go get "$MODULE@$VERSION"; then break; fi
+            [ "$attempt" -lt 20 ] || { echo "::error::go get $MODULE@$VERSION kept failing"; exit 1; }
+            sleep 30
+          done
+          origin=$(curl -fsS "https://proxy.golang.org/$MODULE/@v/$VERSION.info")
+          echo "$origin"
+          hash=$(echo "$origin" | jq -r '.Origin.Hash // empty')
+          [ "$hash" = "$CANDIDATE" ] \
+            || { echo "::error::The proxy serves $VERSION from '$hash', not $CANDIDATE"; exit 1; }
+          go mod tidy
+          # tidy could pick a newer version if this one lacked the package; require the tagged one.
+          got=$(go list -mod=readonly -f '{{.Module.Path}}@{{.Module.Version}}' "$MODULE/backend/odoo")
+          [ "$got" = "$MODULE@$VERSION" ] || { echo "::error::backend/odoo resolved to $got"; exit 1; }
+          go vet -mod=readonly ./...
+          go run -mod=readonly .

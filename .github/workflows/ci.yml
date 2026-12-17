@@ -14,6 +14,32 @@ jobs:
   offline:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # The rclone floor in go.mod, and the latest rclone release with current Go.
+        rclone: [floor, latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: ${{ matrix.rclone == 'floor' && 'go.mod' || '' }}
+          go-version: ${{ matrix.rclone == 'latest' && 'stable' || '' }}
+      - if: matrix.rclone == 'latest'
+        run: go get github.com/rclone/rclone@latest && go mod tidy
+      - if: matrix.rclone == 'floor'
+        run: test -z "$(gofmt -l .)"
+      - run: go vet ./...
+      - run: go test ./...
+  odoo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        odoo: ['18', '19']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -21,17 +47,19 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - run: test -z "$(gofmt -l .)"
-      - run: go vet ./...
-      - run: go test ./...
+      - run: scripts/odoo.sh up ${{ matrix.odoo }} >> "$GITHUB_ENV"
+      - run: go test ./backend/... -run Integration -count=1 -v
+      - if: always()
+        run: scripts/odoo.sh down ${{ matrix.odoo }}
   required:
     name: required
     if: always()
-    needs: [offline]
+    needs: [offline, odoo]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
       - name: Require every mandatory job
         env:
           OFFLINE_RESULT: ${{ needs.offline.result }}
-        run: test "$OFFLINE_RESULT" = success
+          ODOO_RESULT: ${{ needs.odoo.result }}
+        run: test "$OFFLINE_RESULT" = success && test "$ODOO_RESULT" = success

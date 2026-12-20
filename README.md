@@ -108,8 +108,13 @@ can still race with a write.
 
 ## Development
 
+Run `scripts/check.sh` from the module root. It checks formatting with
+`gofmt`, rejects functions with cyclomatic complexity above 20 (including
+tests) with `gocyclo`, then runs `go vet` and `go test`. Go downloads the
+pinned checker on first use.
+
 ```sh
-go vet ./... && go test ./...            # offline
+scripts/check.sh                         # offline
 eval "$(scripts/odoo.sh up 19 | sed 's/^/export /')"
 go test ./backend/... -run Integration   # against Odoo 18 or 19
 scripts/odoo.sh down 19
@@ -156,6 +161,12 @@ Tags and proxy entries are permanent. If the check fails, fix the cause or
 re-run it with `verify_only` (same version and the tagged SHA); never move or
 reuse a tag. To withdraw a bad version, publish a new one with a `retract`
 directive in `go.mod`.
+
+## Bugs and requests
+
+Report bugs and requests in this repository's
+[issues](https://github.com/godoo-dev/godoo-rclone/issues). Pull requests are
+not accepted; only collaborators can open them.
 
 ## License
 

@@ -129,66 +129,11 @@ func TestOdooIntegration(t *testing.T) {
 			}
 
 			t.Run("layout", func(t *testing.T) {
-				entries, err := ro.List(ctx, "")
-				if err != nil {
-					t.Fatal(err)
-				}
-				dir := ""
-				for _, e := range entries {
-					if _, ok := e.(fs.Directory); ok {
-						dir = e.Remote()
-					}
-				}
-				wantDir := "-" + strconv.FormatInt(fx.message, 10)
-				if !strings.HasSuffix(dir, wantDir) || len(dir) != len("2006-01-02")+len(wantDir) {
-					t.Fatalf("chatter folder %q, want <date>%s", dir, wantDir)
-				}
-				want := []string{dir,
-					"report.txt",
-					"dup (" + strconv.FormatInt(fx.dupA, 10) + ").txt",
-					"dup (" + strconv.FormatInt(fx.dupB, 10) + ").txt"}
-				got := names(entries)
-				if strings.Join(sortedCopy(got), "|") != strings.Join(sortedCopy(want), "|") {
-					t.Fatalf("listing %v, want %v", got, want)
-				}
-				chatter, err := ro.List(ctx, dir)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if got := names(chatter); len(got) != 1 || got[0] != dir+"/scan.pdf" {
-					t.Fatalf("chatter listing %v", got)
-				}
-				top, err := newTestFs(t, env, protocol, "admin", env["ODOO_API_KEY"], "", true)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if got := names(mustList(t, top, "")); len(got) != 1 || got[0] != "res.partner" {
-					t.Fatalf("root listing %v", got)
-				}
-				model, err := top.List(ctx, "res.partner")
-				if err != nil || !contains(names(model), "res.partner/"+strconv.FormatInt(fx.partner, 10)) {
-					t.Fatalf("model listing lacks the record: %v %v", err, names(model))
-				}
+				checkLayout(ctx, t, ro, fx, env, protocol)
 			})
 
 			t.Run("read", func(t *testing.T) {
-				o, err := ro.NewObject(ctx, "report.txt")
-				if err != nil {
-					t.Fatal(err)
-				}
-				if got := fstests.ReadObject(ctx, t, o, -1); got != fx.content {
-					t.Fatalf("content %q", got)
-				}
-				if got := fstests.ReadObject(ctx, t, o, -1, &fs.RangeOption{Start: 6, End: 9}); got != "from" {
-					t.Fatalf("range %q", got)
-				}
-				sum := sha1.Sum([]byte(fx.content))
-				if h, _ := o.Hash(ctx, hash.SHA1); h != hex.EncodeToString(sum[:]) {
-					t.Fatalf("sha1 %q", h)
-				}
-				if o.Size() != int64(len(fx.content)) || o.(fs.MimeTyper).MimeType(ctx) != "text/plain" {
-					t.Fatalf("size %d mime %q", o.Size(), o.(fs.MimeTyper).MimeType(ctx))
-				}
+				checkRead(ctx, t, ro, fx)
 			})
 
 			t.Run("read-only", func(t *testing.T) {
@@ -213,59 +158,7 @@ func TestOdooIntegration(t *testing.T) {
 			})
 
 			t.Run("write", func(t *testing.T) {
-				rw, err := newTestFs(t, env, protocol, "admin", env["ODOO_API_KEY"], root, false)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := rw.Mkdir(ctx, ""); err != nil {
-					t.Fatalf("mkdir on the record: %v", err)
-				}
-				item := fstest.NewItem("notes.txt", "first", time.Now())
-				fstests.PutTestContents(ctx, t, rw, &item, "first", true)
-				item = fstest.NewItem("notes.txt", "second version", time.Now())
-				o := fstests.PutTestContents(ctx, t, rw, &item, "second version", true)
-
-				if _, err := rw.Put(ctx, strings.NewReader("x"), object.NewStaticObjectInfo("dup.txt", time.Now(), 1, true, nil, nil)); !errors.Is(err, fs.ErrorPermissionDenied) {
-					t.Errorf("put over a duplicated base name: %v", err)
-				}
-				chatterFile := firstChatterFile(ctx, t, rw)
-				if err := chatterFile.Update(ctx, strings.NewReader("x"), object.NewStaticObjectInfo(chatterFile.Remote(), time.Now(), 1, true, nil, nil)); !errors.Is(err, fs.ErrorPermissionDenied) {
-					t.Errorf("update of a chatter attachment: %v", err)
-				}
-
-				moved, err := rw.(fs.Mover).Move(ctx, o, "renamed.txt")
-				if err != nil {
-					t.Fatal(err)
-				}
-				if got := fstests.ReadObject(ctx, t, moved, -1); got != "second version" {
-					t.Fatalf("moved content %q", got)
-				}
-				if _, err := rw.(fs.Mover).Move(ctx, moved, "report.txt"); !errors.Is(err, fs.ErrorPermissionDenied) {
-					t.Errorf("move onto an existing name: %v", err)
-				}
-				if _, err := rw.(fs.Mover).Move(ctx, moved, chatterFile.Remote()); !errors.Is(err, fs.ErrorPermissionDenied) {
-					t.Errorf("move into chatter: %v", err)
-				}
-				// A read-only source is never changed, even through a writable destination.
-				roObj, err := ro.NewObject(ctx, "report.txt")
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err := rw.(fs.Mover).Move(ctx, roObj, "stolen.txt"); !errors.Is(err, fs.ErrorPermissionDenied) {
-					t.Errorf("move from a read-only remote: %v", err)
-				}
-
-				if err := moved.Remove(ctx); err != nil {
-					t.Fatal(err)
-				}
-				if err := chatterFile.Remove(ctx); err != nil {
-					t.Fatalf("remove chatter attachment: %v", err)
-				}
-				fstest.CheckListingWithPrecision(t, rw, []fstest.Item{
-					fstest.NewItem("report.txt", fx.content, time.Now()),
-					fstest.NewItem("dup ("+strconv.FormatInt(fx.dupA, 10)+").txt", "a", time.Now()),
-					fstest.NewItem("dup ("+strconv.FormatInt(fx.dupB, 10)+").txt", "b", time.Now()),
-				}, nil, fs.ModTimeNotSupported)
+				checkWrite(ctx, t, ro, fx, env, protocol)
 			})
 
 			t.Run("not-found", func(t *testing.T) {
@@ -303,6 +196,125 @@ func TestOdooIntegration(t *testing.T) {
 
 		})
 	}
+}
+
+func checkLayout(ctx context.Context, t *testing.T, ro fs.Fs, fx fixture, env map[string]string, protocol string) {
+	entries, err := ro.List(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := ""
+	for _, e := range entries {
+		if _, ok := e.(fs.Directory); ok {
+			dir = e.Remote()
+		}
+	}
+	wantDir := "-" + strconv.FormatInt(fx.message, 10)
+	if !strings.HasSuffix(dir, wantDir) || len(dir) != len("2006-01-02")+len(wantDir) {
+		t.Fatalf("chatter folder %q, want <date>%s", dir, wantDir)
+	}
+	want := []string{dir,
+		"report.txt",
+		"dup (" + strconv.FormatInt(fx.dupA, 10) + ").txt",
+		"dup (" + strconv.FormatInt(fx.dupB, 10) + ").txt"}
+	got := names(entries)
+	if strings.Join(sortedCopy(got), "|") != strings.Join(sortedCopy(want), "|") {
+		t.Fatalf("listing %v, want %v", got, want)
+	}
+	chatter, err := ro.List(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := names(chatter); len(got) != 1 || got[0] != dir+"/scan.pdf" {
+		t.Fatalf("chatter listing %v", got)
+	}
+	top, err := newTestFs(t, env, protocol, "admin", env["ODOO_API_KEY"], "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := names(mustList(t, top, "")); len(got) != 1 || got[0] != "res.partner" {
+		t.Fatalf("root listing %v", got)
+	}
+	model, err := top.List(ctx, "res.partner")
+	if err != nil || !contains(names(model), "res.partner/"+strconv.FormatInt(fx.partner, 10)) {
+		t.Fatalf("model listing lacks the record: %v %v", err, names(model))
+	}
+}
+
+func checkRead(ctx context.Context, t *testing.T, ro fs.Fs, fx fixture) {
+	o, err := ro.NewObject(ctx, "report.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fstests.ReadObject(ctx, t, o, -1); got != fx.content {
+		t.Fatalf("content %q", got)
+	}
+	if got := fstests.ReadObject(ctx, t, o, -1, &fs.RangeOption{Start: 6, End: 9}); got != "from" {
+		t.Fatalf("range %q", got)
+	}
+	sum := sha1.Sum([]byte(fx.content))
+	if h, _ := o.Hash(ctx, hash.SHA1); h != hex.EncodeToString(sum[:]) {
+		t.Fatalf("sha1 %q", h)
+	}
+	if o.Size() != int64(len(fx.content)) || o.(fs.MimeTyper).MimeType(ctx) != "text/plain" {
+		t.Fatalf("size %d mime %q", o.Size(), o.(fs.MimeTyper).MimeType(ctx))
+	}
+}
+
+func checkWrite(ctx context.Context, t *testing.T, ro fs.Fs, fx fixture, env map[string]string, protocol string) {
+	rw, err := newTestFs(t, env, protocol, "admin", env["ODOO_API_KEY"], recordRoot(fx), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rw.Mkdir(ctx, ""); err != nil {
+		t.Fatalf("mkdir on the record: %v", err)
+	}
+	item := fstest.NewItem("notes.txt", "first", time.Now())
+	fstests.PutTestContents(ctx, t, rw, &item, "first", true)
+	item = fstest.NewItem("notes.txt", "second version", time.Now())
+	o := fstests.PutTestContents(ctx, t, rw, &item, "second version", true)
+
+	if _, err := rw.Put(ctx, strings.NewReader("x"), object.NewStaticObjectInfo("dup.txt", time.Now(), 1, true, nil, nil)); !errors.Is(err, fs.ErrorPermissionDenied) {
+		t.Errorf("put over a duplicated base name: %v", err)
+	}
+	chatterFile := firstChatterFile(ctx, t, rw)
+	if err := chatterFile.Update(ctx, strings.NewReader("x"), object.NewStaticObjectInfo(chatterFile.Remote(), time.Now(), 1, true, nil, nil)); !errors.Is(err, fs.ErrorPermissionDenied) {
+		t.Errorf("update of a chatter attachment: %v", err)
+	}
+
+	moved, err := rw.(fs.Mover).Move(ctx, o, "renamed.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fstests.ReadObject(ctx, t, moved, -1); got != "second version" {
+		t.Fatalf("moved content %q", got)
+	}
+	if _, err := rw.(fs.Mover).Move(ctx, moved, "report.txt"); !errors.Is(err, fs.ErrorPermissionDenied) {
+		t.Errorf("move onto an existing name: %v", err)
+	}
+	if _, err := rw.(fs.Mover).Move(ctx, moved, chatterFile.Remote()); !errors.Is(err, fs.ErrorPermissionDenied) {
+		t.Errorf("move into chatter: %v", err)
+	}
+	// A read-only source is never changed, even through a writable destination.
+	roObj, err := ro.NewObject(ctx, "report.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rw.(fs.Mover).Move(ctx, roObj, "stolen.txt"); !errors.Is(err, fs.ErrorPermissionDenied) {
+		t.Errorf("move from a read-only remote: %v", err)
+	}
+
+	if err := moved.Remove(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := chatterFile.Remove(ctx); err != nil {
+		t.Fatalf("remove chatter attachment: %v", err)
+	}
+	fstest.CheckListingWithPrecision(t, rw, []fstest.Item{
+		fstest.NewItem("report.txt", fx.content, time.Now()),
+		fstest.NewItem("dup ("+strconv.FormatInt(fx.dupA, 10)+").txt", "a", time.Now()),
+		fstest.NewItem("dup ("+strconv.FormatInt(fx.dupB, 10)+").txt", "b", time.Now()),
+	}, nil, fs.ModTimeNotSupported)
 }
 
 func firstChatterFile(ctx context.Context, t *testing.T, f fs.Fs) fs.Object {

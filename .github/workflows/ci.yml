@@ -29,12 +29,14 @@ jobs:
         with:
           go-version-file: ${{ matrix.rclone == 'floor' && 'go.mod' || '' }}
           go-version: ${{ matrix.rclone == 'latest' && 'stable' || '' }}
-      - if: matrix.rclone == 'latest'
-        run: go get github.com/rclone/rclone@latest && go mod tidy
       - if: matrix.rclone == 'floor'
-        run: test -z "$(gofmt -l .)"
-      - run: go vet ./...
-      - run: go test ./...
+        run: scripts/check.sh
+      - if: matrix.rclone == 'latest'
+        run: |
+          go get github.com/rclone/rclone@latest
+          go mod tidy
+          go vet ./...
+          go test ./...
   odoo:
     runs-on: ubuntu-latest
     timeout-minutes: 20

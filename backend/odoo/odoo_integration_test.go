@@ -47,6 +47,11 @@ func protocols(env map[string]string) []string {
 
 func newTestFs(t *testing.T, env map[string]string, protocol, user, key, root string, readOnly bool) (fs.Fs, error) {
 	t.Helper()
+	return newTestFsModels(t, env, protocol, user, key, root, readOnly, "res.partner")
+}
+
+func newTestFsModels(t *testing.T, env map[string]string, protocol, user, key, root string, readOnly bool, models string) (fs.Fs, error) {
+	t.Helper()
 	info, err := fs.Find("odoo")
 	if err != nil {
 		t.Fatal(err)
@@ -58,7 +63,7 @@ func newTestFs(t *testing.T, env map[string]string, protocol, user, key, root st
 		"user":      user,
 		"api_key":   obscure.MustObscure(key),
 		"read_only": strconv.FormatBool(readOnly),
-		"models":    "res.partner",
+		"models":    models,
 	}))
 }
 
@@ -194,7 +199,59 @@ func TestOdooIntegration(t *testing.T) {
 				}
 			})
 
+			t.Run("discovery", func(t *testing.T) {
+				checkDiscovery(ctx, t, env, protocol)
+			})
 		})
+	}
+}
+
+// unreadableChatter has chatter, but only administrators can read it.
+const unreadableChatter = "mail.blacklist"
+
+// checkDiscovery lists the root without configured models, as an ordinary
+// internal user and as the administrator.
+func checkDiscovery(ctx context.Context, t *testing.T, env map[string]string, protocol string) {
+	root := func(user, key string) ([]string, error) {
+		f, err := newTestFsModels(t, env, protocol, user, key, "", true, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries, err := f.List(ctx, "")
+		return names(entries), err
+	}
+	limited, err := root("limited", env["ODOO_LIMITED_API_KEY"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, model := range []string{"res.partner", "discuss.channel"} {
+		if !contains(limited, model) {
+			t.Errorf("%s is missing from %v", model, limited)
+		}
+	}
+	for model, why := range map[string]string{
+		"res.users":           "delegates its messages to res.partner",
+		"res.country":         "has no chatter",
+		"ir.config_parameter": "is not readable",
+		unreadableChatter:     "has chatter but is not readable",
+		"mail.thread":         "is abstract",
+	} {
+		if contains(limited, model) {
+			t.Errorf("%s %s but is listed", model, why)
+		}
+	}
+	admin, err := root("admin", env["ODOO_API_KEY"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !contains(admin, unreadableChatter) {
+		t.Errorf("%s is missing from the administrator's %v", unreadableChatter, admin)
+	}
+	if contains(admin, "fetchmail.server") {
+		t.Error("fetchmail.server is listed, but its message_ids are outgoing mails, not chatter")
+	}
+	if got, err := root("admin", "not-a-key"); !errors.Is(err, fs.ErrorPermissionDenied) {
+		t.Errorf("wrong key: listing %v, error %v", got, err)
 	}
 }
 

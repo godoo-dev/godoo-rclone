@@ -71,6 +71,10 @@ func TestJSONRPCWire(t *testing.T) {
 			return 200, `{"jsonrpc":"2.0","id":1,"result":42}`
 		case "search_count":
 			return 200, `{"jsonrpc":"2.0","id":1,"result":3}`
+		case "get_available_models":
+			return 200, `{"jsonrpc":"2.0","id":1,"result":[{"model":"res.partner","display_name":"Contact"}]}`
+		case "fields_get":
+			return 200, `{"jsonrpc":"2.0","id":1,"result":{}}`
 		}
 		return 200, `{"jsonrpc":"2.0","id":1,"result":true}`
 	})
@@ -92,8 +96,9 @@ func TestJSONRPCWire(t *testing.T) {
 	if err := c.Unlink(ctx, "ir.attachment", []int64{5}); err != nil {
 		t.Fatal(err)
 	}
-	if len(*calls) != 5 {
-		t.Fatalf("%d calls, want authenticate once plus 4", len(*calls))
+	checkIntrospection(ctx, t, c)
+	if len(*calls) != 7 {
+		t.Fatalf("%d calls, want authenticate once plus 6", len(*calls))
 	}
 	auth := (*calls)[0].body["params"].(map[string]any)
 	if got, _ := json.Marshal(auth["args"]); string(got) != `["db","u","secret",{}]` {
@@ -104,6 +109,8 @@ func TestJSONRPCWire(t *testing.T) {
 		`["db",7,"secret","res.partner","search_count",[[["id","=",1]]],{}]`,
 		`["db",7,"secret","ir.attachment","write",[[5],{"name":"b"}],{}]`,
 		`["db",7,"secret","ir.attachment","unlink",[[5]],{}]`,
+		`["db",7,"secret","ir.model","get_available_models",[],{}]`,
+		`["db",7,"secret","res.partner","fields_get",[],{"allfields":["message_ids"],"attributes":["related"]}]`,
 	}
 	for i, w := range want {
 		call := (*calls)[i+1]
@@ -115,6 +122,17 @@ func TestJSONRPCWire(t *testing.T) {
 	}
 }
 
+func checkIntrospection(ctx context.Context, t *testing.T, c *Client) {
+	t.Helper()
+	if models, err := c.AvailableModels(ctx); err != nil || len(models) != 1 || models[0] != "res.partner" {
+		t.Fatalf("available models: %v %v", models, err)
+	}
+	var fields map[string]any
+	if err := c.FieldsGet(ctx, "res.partner", []string{"message_ids"}, []string{"related"}, &fields); err != nil || fields == nil {
+		t.Fatalf("fields_get: %v %v", fields, err)
+	}
+}
+
 func TestJSON2Wire(t *testing.T) {
 	srv, calls := server(t, func(r recorded) (int, string) {
 		switch {
@@ -122,6 +140,10 @@ func TestJSON2Wire(t *testing.T) {
 			return 200, `[42]`
 		case strings.HasSuffix(r.path, "/search_read"):
 			return 200, `[{"id":1}]`
+		case strings.HasSuffix(r.path, "/get_available_models"):
+			return 200, `[{"model":"res.partner","display_name":"Contact"}]`
+		case strings.HasSuffix(r.path, "/fields_get"):
+			return 200, `{}`
 		}
 		return 200, `true`
 	})
@@ -140,10 +162,13 @@ func TestJSON2Wire(t *testing.T) {
 	if err := c.Write(ctx, "ir.attachment", []int64{5}, map[string]any{"name": "b"}, map[string]any{"x": true}); err != nil {
 		t.Fatal(err)
 	}
+	checkIntrospection(ctx, t, c)
 	want := []struct{ path, body string }{
 		{"/json/2/ir.attachment/create", `{"vals_list":[{"name":"a"}]}`},
 		{"/json/2/res.partner/search_read", `{"domain":[],"fields":["id"],"limit":5,"order":"id desc"}`},
 		{"/json/2/ir.attachment/write", `{"context":{"x":true},"ids":[5],"vals":{"name":"b"}}`},
+		{"/json/2/ir.model/get_available_models", `{}`},
+		{"/json/2/res.partner/fields_get", `{"allfields":["message_ids"],"attributes":["related"]}`},
 	}
 	for i, w := range want {
 		call := (*calls)[i]

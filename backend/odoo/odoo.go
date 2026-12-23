@@ -57,7 +57,7 @@ func init() {
 			Default: true,
 		}, {
 			Name:    "models",
-			Help:    "Comma-separated models listed at the root, for example sale.order,project.task.\n\nOther models remain reachable by path.",
+			Help:    "Comma-separated models listed at the root, for example sale.order,project.task.\n\nLeave blank to list every model with chatter that the API key's user can read. Other models remain reachable by path.",
 			Default: fs.CommaSepList{},
 		}, {
 			Name:     "list_limit",
@@ -93,6 +93,8 @@ type Fs struct {
 	opt      Options
 	client   *odoorpc.Client
 	features *fs.Features
+
+	discovered *modelCache // root models when opt.Models is empty
 }
 
 var errReadOnly = fmt.Errorf("odoo remote is read-only: %w", fs.ErrorPermissionDenied)
@@ -128,7 +130,7 @@ func NewFs(ctx context.Context, name, root string, m configmap.Mapper) (fs.Fs, e
 		return nil, err
 	}
 	root = strings.Trim(path.Clean("/"+root), "/")
-	f := &Fs{name: name, root: root, opt: *opt, client: client}
+	f := &Fs{name: name, root: root, opt: *opt, client: client, discovered: newModelCache()}
 	if parsePath(root).kind == kindInvalid {
 		return nil, fmt.Errorf("odoo: invalid path %q", root)
 	}
@@ -220,7 +222,11 @@ func (f *Fs) List(ctx context.Context, dir string) (fs.DirEntries, error) {
 	var entries fs.DirEntries
 	switch t.kind {
 	case kindRoot:
-		for _, model := range f.opt.Models {
+		models, err := f.rootModels(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, model := range models {
 			entries = append(entries, fs.NewDir(join(model), time.Time{}))
 		}
 	case kindModel:

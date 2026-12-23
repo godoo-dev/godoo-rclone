@@ -142,6 +142,30 @@ func (c *Client) Read(ctx context.Context, model string, ids []int64, fields []s
 	return c.call(ctx, model, "read", []any{ids}, "ids", ids, map[string]any{"fields": fields}, out)
 }
 
+// AvailableModels returns the technical names of the models the user can read,
+// without abstract and transient ones. Unlike reading ir.model, any internal
+// user may call it; for other users Odoo returns none.
+func (c *Client) AvailableModels(ctx context.Context) ([]string, error) {
+	var models []struct {
+		Model string `json:"model"`
+	}
+	if err := c.call(ctx, "ir.model", "get_available_models", nil, "", nil, map[string]any{}, &models); err != nil {
+		return nil, err
+	}
+	names := make([]string, len(models))
+	for i, m := range models {
+		names[i] = m.Model
+	}
+	return names, nil
+}
+
+// FieldsGet describes the given fields of model, decoded into out. Fields the
+// model lacks or the user can't access are left out of the result.
+func (c *Client) FieldsGet(ctx context.Context, model string, fields, attributes []string, out any) error {
+	kw := map[string]any{"allfields": fields, "attributes": attributes}
+	return c.call(ctx, model, "fields_get", nil, "", nil, kw, out)
+}
+
 // SearchCount counts records matching domain.
 func (c *Client) SearchCount(ctx context.Context, model string, domain []any) (int64, error) {
 	var n int64

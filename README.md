@@ -39,7 +39,7 @@ module.
 | `user` | Login of the key's user. Required for `jsonrpc`. |
 | `api_key` | Odoo API key. Every call runs as this user, so Odoo's access rights and record rules decide what is visible. |
 | `read_only` | `true` by default: every change is refused before anything is sent to Odoo. |
-| `models` | Comma-separated models listed at the root, for example `sale.order,project.task`. Other models are still reachable by path. |
+| `models` | Comma-separated models listed at the root, for example `sale.order,project.task`. When blank or unset, the root lists [every model with chatter](#models-at-the-root) that the user can read. Other models are still reachable by path. |
 | `list_limit` | The most records a model folder lists, newest first (default 1000). Older records are still reachable by path. |
 | `max_size` | The largest attachment read or written (default 25 MiB). |
 
@@ -57,6 +57,27 @@ models = sale.order,project.task
 The client follows no redirects and keeps the API key out of rclone's
 `--dump` output. Odoo error messages are passed through; request bodies never
 are.
+
+## Models at the root
+
+Leave `models` unset to list every model that has chatter and that the API
+key's user can read. This works for any internal user, on both protocols, and
+needs no administration rights. It leaves out:
+
+- abstract and transient (wizard) models;
+- models that only show another model's chatter, such as `res.users`, whose
+  messages belong to `res.partner`;
+- models whose technical name has characters other than lowercase letters,
+  digits, `_` and `.`.
+
+The first root listing asks Odoo for the readable models, then sends one small
+request for each, at most 8 at a time. The result is kept for as long as rclone
+keeps the remote open, so restart a long-running mount or server to pick up
+newly installed apps or changed access rights.
+
+If any of these requests fails, listing the root fails and the next listing
+tries again. It also fails for portal users, because Odoo reports readable
+models only to internal users. To avoid discovery, set `models`.
 
 ## Layout
 

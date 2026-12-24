@@ -145,6 +145,7 @@ func (c *Client) Read(ctx context.Context, model string, ids []int64, fields []s
 // AvailableModels returns the technical names of the models the user can read,
 // without abstract and transient ones. Unlike reading ir.model, any internal
 // user may call it; for other users Odoo returns none.
+// atlas: base/available-models-internal-user
 func (c *Client) AvailableModels(ctx context.Context) ([]string, error) {
 	var models []struct {
 		Model string `json:"model"`

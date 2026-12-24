@@ -60,6 +60,8 @@ are.
 
 ## Models at the root
 
+<!-- atlas: base/available-models-internal-user -->
+<!-- atlas: mail/message-ids-delegated-or-foreign -->
 Leave `models` unset to list every model that has chatter and that the API
 key's user can read. This works for any internal user, on both protocols, and
 needs no administration rights. It leaves out:

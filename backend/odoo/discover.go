@@ -65,6 +65,7 @@ func (f *Fs) rootModels(ctx context.Context) ([]string, error) {
 // discoverModels asks Odoo for the models the user can read and keeps those
 // with chatter of their own, sorted by name. Any failed lookup fails the whole
 // discovery, so a partial list is never returned.
+// atlas: base/available-models-internal-user
 func discoverModels(ctx context.Context, c *odoorpc.Client) ([]string, error) {
 	available, err := c.AvailableModels(ctx)
 	if err != nil {
@@ -111,6 +112,7 @@ func discoverModels(ctx context.Context, c *odoorpc.Client) ([]string, error) {
 // model that delegates to another through _inherits, as res.users does to
 // res.partner, exposes the other model's messages as a related field. A field of
 // that name can also hold something else: fetchmail.server's are outgoing mails.
+// atlas: mail/message-ids-delegated-or-foreign
 func hasOwnChatter(ctx context.Context, c *odoorpc.Client, model string) (bool, error) {
 	var fields map[string]struct {
 		Relation string `json:"relation"`
